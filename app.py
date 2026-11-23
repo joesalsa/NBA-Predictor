@@ -27,8 +27,9 @@ EDGE_MIN             = 3.0    # % mínimo para considerar que hay "Valor"
 CACHE_STATS_TTL      = 86400  # 24 h
 CACHE_ODDS_TTL       = 300    # 5 min
 CACHE_INJURIES_TTL   = 1800   # 30 min
-CACHE_DEPTH_TTL      = 86400  # 24 h (Nuevo: para no saturar a ESPN con los Depth Charts)
+CACHE_DEPTH_TTL      = 86400  # 24 h (Para no saturar a ESPN con los Depth Charts)
 PENDING_TIMEOUT_DAYS = 3
+PRE_GAME_WINDOW_SEC  = 2 * 3600  # 2 horas antes de cada partido
 
 TEAM_KEYS = {
     "atlanta hawks": "ATL", "boston celtics": "BOS", "brooklyn nets": "BKN",
@@ -144,27 +145,34 @@ def calcular_probabilidades_poisson(proj_home, proj_away, total_line):
 
     total_lambda = proj_home + proj_away
     p_total_vals = generar_poisson_pmf(total_lambda, max_puntos)
-    
+
     for total_pts in range(max_puntos):
-        if total_pts > total_line: prob_over += p_total_vals[total_pts]
-        else: prob_under += p_total_vals[total_pts]
+        if total_pts > total_line:
+            prob_over += p_total_vals[total_pts]
+        else:
+            prob_under += p_total_vals[total_pts]
 
     p_h_vals = generar_poisson_pmf(proj_home, max_puntos)
     p_a_vals = generar_poisson_pmf(proj_away, max_puntos)
 
     for h_pts in range(max_puntos):
-        if p_h_vals[h_pts] < 1e-10: continue
+        if p_h_vals[h_pts] < 1e-10:
+            continue
         for a_pts in range(max_puntos):
-            if p_a_vals[a_pts] < 1e-10: continue
+            if p_a_vals[a_pts] < 1e-10:
+                continue
             prob = p_h_vals[h_pts] * p_a_vals[a_pts]
 
-            if h_pts > a_pts: prob_home_gana += prob
-            elif a_pts > h_pts: prob_away_gana += prob
+            if h_pts > a_pts:
+                prob_home_gana += prob
+            elif a_pts > h_pts:
+                prob_away_gana += prob
 
     return prob_home_gana, prob_away_gana, prob_over, prob_under
 
 def implied_fair_pcts(odds_a, odds_b):
-    if odds_a <= 1.0 or odds_b <= 1.0: return 0.0, 0.0
+    if odds_a <= 1.0 or odds_b <= 1.0:
+        return 0.0, 0.0
     ia, ib = 1.0 / odds_a, 1.0 / odds_b
     t = ia + ib
     return 100.0 * ia / t, 100.0 * ib / t
@@ -176,7 +184,7 @@ def get_advanced_stats():
     try:
         r_teams = requests.get("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams", timeout=15)
         teams = r_teams.json().get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
-        
+
         stats_dict = {}
         total_home_pts, total_away_pts, total_games = 0, 0, 0
         processed_games = set()
@@ -184,7 +192,7 @@ def get_advanced_stats():
         for t in teams:
             team_id = t["team"]["id"]
             team_name = norm(t["team"]["displayName"])
-            
+
             pf_gen, pa_gen, gp_gen = 0, 0, 0
             pf_loc, pa_loc, gp_loc = 0, 0, 0
             pf_vis, pa_vis, gp_vis = 0, 0, 0
@@ -196,8 +204,9 @@ def get_advanced_stats():
 
             for ev in events:
                 comp = ev.get("competitions", [{}])[0]
-                if not comp.get("status", {}).get("type", {}).get("completed"): continue
-                
+                if not comp.get("status", {}).get("type", {}).get("completed"):
+                    continue
+
                 game_id = ev["id"]
                 is_home = False
                 team_pts, opp_pts = 0, 0
@@ -211,18 +220,30 @@ def get_advanced_stats():
                         opp_pts = score
 
                 if game_id not in processed_games:
-                    if is_home: total_home_pts += team_pts
-                    else: total_away_pts += team_pts
+                    if is_home:
+                        total_home_pts += team_pts
+                    else:
+                        total_away_pts += team_pts
                     total_games += 1
                     processed_games.add(game_id)
 
-                pf_gen += team_pts; pa_gen += opp_pts; gp_gen += 1
-                if is_home: pf_loc += team_pts; pa_loc += opp_pts; gp_loc += 1
-                else: pf_vis += team_pts; pa_vis += opp_pts; gp_vis += 1
+                pf_gen += team_pts
+                pa_gen += opp_pts
+                gp_gen += 1
+                if is_home:
+                    pf_loc += team_pts
+                    pa_loc += opp_pts
+                    gp_loc += 1
+                else:
+                    pf_vis += team_pts
+                    pa_vis += opp_pts
+                    gp_vis += 1
                 recent_games.append({"pf": team_pts, "pa": opp_pts})
 
             for g in recent_games[-5:]:
-                last5_pf += g["pf"]; last5_pa += g["pa"]; last5_gp += 1
+                last5_pf += g["pf"]
+                last5_pa += g["pa"]
+                last5_gp += 1
 
             stats_dict[team_name] = {
                 "id": team_id,
@@ -268,8 +289,9 @@ def _fetch_depth(team_id):
 
 def get_injury_penalty(team_id, injuries_global):
     team_injuries = injuries_global.get(str(team_id), [])
-    if not team_injuries: return 0.0, ""
-    
+    if not team_injuries:
+        return 0.0, ""
+
     titulares = get_depth_cached(team_id)
     penalty = 0.0
     txt = ""
@@ -301,12 +323,14 @@ def get_injury_penalty(team_id, injuries_global):
 # CUOTAS EN 1XBET (MONEYLINE + TOTALS)
 # ==========================================
 def get_all_nba_odds():
-    if not ODDS_API_KEY: return {}
+    if not ODDS_API_KEY:
+        return {}
     url = "https://api.the-odds-api.com/v4/sports/basketball_nba/odds"
     params = {"apiKey": ODDS_API_KEY, "regions": "eu,us", "markets": "h2h,totals", "oddsFormat": "decimal"}
     try:
         r = requests.get(url, params=params, timeout=10)
-        if r.status_code != 200: return {}
+        if r.status_code != 200:
+            return {}
         games = r.json()
         odds_dict = {}
 
@@ -315,7 +339,8 @@ def get_all_nba_odds():
             key = f"{get_team_key(a_api)}_vs_{get_team_key(h_api)}"
             bookmakers = game.get("bookmakers", [])
             book_1xbet = next((b for b in bookmakers if b.get("key") == "onexbet"), None)
-            if not book_1xbet: continue
+            if not book_1xbet:
+                continue
 
             data = {"moneyline": None, "total": None}
             for market in book_1xbet.get("markets", []):
@@ -326,8 +351,9 @@ def get_all_nba_odds():
                             ml["home_odds"] = float(out.get("price", 0))
                         else:
                             ml["away_odds"] = float(out.get("price", 0))
-                    if len(ml) == 2: data["moneyline"] = ml
-                
+                    if len(ml) == 2:
+                        data["moneyline"] = ml
+
                 elif market.get("key") == "totals":
                     total = {}
                     for out in market.get("outcomes", []):
@@ -336,7 +362,8 @@ def get_all_nba_odds():
                             total["over_odds"] = float(out.get("price", 0))
                         else:
                             total["under_odds"] = float(out.get("price", 0))
-                    if len(total) == 3: data["total"] = total
+                    if len(total) == 3:
+                        data["total"] = total
 
             odds_dict[key] = data
         return odds_dict
@@ -349,13 +376,27 @@ def get_all_nba_odds():
 # ==========================================
 def guardar_prediccion(event_id, partido, pick, linea, cuota, edge):
     try:
+        ahora_iso = datetime.now(timezone.utc).isoformat()
         with db() as con:
-            existing = con.execute("SELECT id FROM predicciones_allbets WHERE event_id=? AND pick=?", (event_id, pick)).fetchone()
-            if existing: return
+            existing = con.execute(
+                "SELECT id, status FROM predicciones_allbets WHERE event_id=? AND pick=?",
+                (event_id, pick)
+            ).fetchone()
+            if existing:
+                pred_id, status_actual = existing
+                if status_actual == "PENDING":
+                    con.execute("""
+                        UPDATE predicciones_allbets
+                        SET fecha=?, partido=?, linea=?, cuota=?, edge=?
+                        WHERE id=?
+                    """, (ahora_iso, partido, linea, cuota, edge, pred_id))
+                    print(f"   🔄 Actualizado: {pick} {linea:+.1f} @ {cuota:.2f} (Edge: {edge:.1f}%)")
+                return
+
             con.execute("""
                 INSERT INTO predicciones_allbets (event_id, fecha, partido, pick, linea, cuota, edge, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')
-            """, (event_id, datetime.now(timezone.utc).isoformat(), partido, pick, linea, cuota, edge))
+            """, (event_id, ahora_iso, partido, pick, linea, cuota, edge))
             print(f"   ✅ Guardado: {pick} {linea:+.1f} @ {cuota:.2f} (Edge: {edge:.1f}%)")
     except Exception as e:
         print(f"   ❌ Error guardando: {e}")
@@ -364,7 +405,8 @@ def auditar_predicciones():
     try:
         with db() as con:
             pendientes = con.execute("SELECT id, event_id, pick, linea, fecha FROM predicciones_allbets WHERE status='PENDING'").fetchall()
-        if not pendientes: return
+        if not pendientes:
+            return
         r = requests.get("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard", timeout=15)
         games = {ev.get("id"): ev for ev in r.json().get("events", [])}
         ahora = datetime.now(timezone.utc)
@@ -373,28 +415,35 @@ def auditar_predicciones():
             try:
                 fecha = datetime.fromisoformat(fecha_str)
                 if ahora - fecha > timedelta(days=PENDING_TIMEOUT_DAYS):
-                    with db() as con: con.execute("UPDATE predicciones_allbets SET status='VOID' WHERE id=?", (pred_id,))
+                    with db() as con:
+                        con.execute("UPDATE predicciones_allbets SET status='VOID' WHERE id=?", (pred_id,))
                     continue
-            except: pass
+            except Exception:
+                pass
 
             g = games.get(event_id)
-            if not g or g.get("status", {}).get("type", {}).get("state") != "post": continue
+            if not g or g.get("status", {}).get("type", {}).get("state") != "post":
+                continue
 
             comp = g.get("competitions", [{}])[0]
             cs = comp.get("competitors", [])
             home = next((c for c in cs if c.get("homeAway") == "home"), None)
             away = next((c for c in cs if c.get("homeAway") == "away"), None)
-            if not home or not away: continue
+            if not home or not away:
+                continue
 
             pts_home = int(home.get("score", 0))
             pts_away = int(away.get("score", 0))
-            
+
             status = "LOST"
             if "OVER" in pick or "UNDER" in pick:
                 total_final = pts_home + pts_away
-                if "OVER" in pick and total_final > linea: status = "WON"
-                if "UNDER" in pick and total_final < linea: status = "WON"
-                if total_final == linea: status = "PUSH"
+                if "OVER" in pick and total_final > linea:
+                    status = "WON"
+                if "UNDER" in pick and total_final < linea:
+                    status = "WON"
+                if total_final == linea:
+                    status = "PUSH"
             else:
                 is_home_pick = get_team_key(pick) == get_team_key(home["team"]["displayName"])
                 if (is_home_pick and pts_home > pts_away) or (not is_home_pick and pts_away > pts_home):
@@ -421,32 +470,55 @@ def _procesar_mercado_inner():
     try:
         r = requests.get("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard", timeout=15)
         games_raw = r.json().get("events", [])
-    except: return
+    except Exception:
+        return
 
     partidos_hoy = [g for g in games_raw if g.get("status", {}).get("type", {}).get("state") == "pre"]
-    if not partidos_hoy: return
+    if not partidos_hoy:
+        return
+
+    ahora = datetime.now(timezone.utc)
+    partidos_en_ventana = []
+    for ev in partidos_hoy:
+        fecha_raw = ev.get("date")
+        if not fecha_raw:
+            continue
+        try:
+            inicio_partido = datetime.fromisoformat(fecha_raw.replace("Z", "+00:00"))
+        except Exception:
+            continue
+        segundos_restantes = (inicio_partido - ahora).total_seconds()
+        if 0 < segundos_restantes <= PRE_GAME_WINDOW_SEC:
+            partidos_en_ventana.append(ev)
+
+    if not partidos_en_ventana:
+        return
 
     odds = _cached("odds", CACHE_ODDS_TTL, get_all_nba_odds)
-    if not odds: return
+    if not odds:
+        return
 
     adv_stats = _cached("adv_stats", CACHE_STATS_TTL, get_advanced_stats)
-    if not adv_stats or "teams" not in adv_stats: return
-    
+    if not adv_stats or "teams" not in adv_stats:
+        return
+
     injuries_global = _cached("injuries", CACHE_INJURIES_TTL, _fetch_injuries_global)
     stats_norm = adv_stats["teams"]
     liga_home = adv_stats["liga_home"]
     liga_away = adv_stats["liga_away"]
 
-    for ev in partidos_hoy:
+    for ev in partidos_en_ventana:
         comp = ev.get("competitions", [{}])[0]
         cs = comp.get("competitors", [])
-        if len(cs) < 2: continue
+        if len(cs) < 2:
+            continue
         home = next((c for c in cs if c.get("homeAway") == "home"), cs[0])
         away = next((c for c in cs if c.get("homeAway") == "away"), cs[1])
         h_name, a_name = norm(home.get("team", {}).get("displayName", "")), norm(away.get("team", {}).get("displayName", ""))
         event_id = ev.get("id")
 
-        if h_name not in stats_norm or a_name not in stats_norm: continue
+        if h_name not in stats_norm or a_name not in stats_norm:
+            continue
 
         h = stats_norm[h_name]
         a = stats_norm[a_name]
@@ -464,7 +536,8 @@ def _procesar_mercado_inner():
 
         key = f"{get_team_key(a_name)}_vs_{get_team_key(h_name)}"
         cuotas = odds.get(key)
-        if not cuotas: continue
+        if not cuotas:
+            continue
 
         ml_data = cuotas.get("moneyline")
         total_data = cuotas.get("total")
@@ -479,7 +552,7 @@ def _procesar_mercado_inner():
             fair_h, fair_a = implied_fair_pcts(ml_data["home_odds"], ml_data["away_odds"])
             edge_h = (p_h_win * 100) - fair_h
             edge_a = (p_a_win * 100) - fair_a
-            
+
             if p_h_win >= p_a_win:
                 guardar_prediccion(event_id, f"{h_name.title()} vs {a_name.title()}", h_name.title(), 0, ml_data["home_odds"], edge_h)
             else:
@@ -489,7 +562,7 @@ def _procesar_mercado_inner():
             fair_o, fair_u = implied_fair_pcts(total_data["over_odds"], total_data["under_odds"])
             edge_o = (p_over * 100) - fair_o
             edge_u = (p_under * 100) - fair_u
-            
+
             if p_over >= p_under:
                 guardar_prediccion(event_id, f"{h_name.title()} vs {a_name.title()}", "OVER", total_l, total_data["over_odds"], edge_o)
             else:
@@ -507,7 +580,7 @@ def predictor_html():
     adv_stats = _cached("adv_stats", CACHE_STATS_TTL, get_advanced_stats)
     if not adv_stats or "teams" not in adv_stats:
         return HTMLResponse("<h1>Calculando estadísticas avanzadas... Recarga en unos segundos.</h1>")
-    
+
     injuries_global = _cached("injuries", CACHE_INJURIES_TTL, _fetch_injuries_global)
     stats_norm = adv_stats["teams"]
     liga_home = adv_stats["liga_home"]
@@ -525,12 +598,14 @@ def predictor_html():
     for ev in games_raw:
         comp = ev.get("competitions", [{}])[0]
         cs = comp.get("competitors", [])
-        if len(cs) < 2: continue
+        if len(cs) < 2:
+            continue
         home = next((c for c in cs if c.get("homeAway") == "home"), cs[0])
         away = next((c for c in cs if c.get("homeAway") == "away"), cs[1])
         h_name, a_name = norm(home.get("team", {}).get("displayName", "")), norm(away.get("team", {}).get("displayName", ""))
 
-        if h_name not in stats_norm or a_name not in stats_norm: continue
+        if h_name not in stats_norm or a_name not in stats_norm:
+            continue
 
         h = stats_norm[h_name]
         a = stats_norm[a_name]
@@ -549,14 +624,14 @@ def predictor_html():
         key = f"{get_team_key(a_name)}_vs_{get_team_key(h_name)}"
         cuotas = all_odds.get(key)
         valor_html = ""
-        
+
         ml_data = None
         total_data = None
 
         if cuotas:
             ml_data = cuotas.get("moneyline")
             total_data = cuotas.get("total")
-            
+
             total_l = total_data["line"] if total_data else 220
 
             p_h_win, p_a_win, p_over, p_under = calcular_probabilidades_poisson(
@@ -581,7 +656,7 @@ def predictor_html():
                                   f'<div class="value-title" style="color: #10b981;">💎 VALOR EN 1XBET (ML)</div>'
                                   f'<div class="value-bet">{escape(a_name.title())} (Gana) @ {ml_data["away_odds"]:.2f}</div>'
                                   f'<div class="value-edge" style="color: #10b981;">Edge: +{edge_a:.1f}%</div></div>')
-            
+
             if total_data:
                 fair_o, fair_u = implied_fair_pcts(total_data["over_odds"], total_data["under_odds"])
                 edge_o = (p_over * 100) - fair_o
@@ -680,29 +755,51 @@ def historial_html():
     lost = sum(1 for r in rows if r[6] == "LOST")
     void = sum(1 for r in rows if r[6] == "VOID")
 
-    html_cards = ""
+    agrupado = {}
     for r in rows:
         fecha, partido, pick, linea, cuota, edge, status, ph, pa = r
-        
-        is_value = edge >= EDGE_MIN
-        value_badge = '<span style="color:#10b981; font-size:10px; font-weight:bold;">💎 VALUE</span>' if is_value else '<span style="color:#64748b; font-size:10px;">NO VALUE</span>'
-        
+        if partido not in agrupado:
+            agrupado[partido] = {
+                "status": status,
+                "score": f"{ph} - {pa}" if ph is not None and pa is not None else "-",
+                "picks": [],
+            }
+        else:
+            if agrupado[partido]["status"] == "PENDING" and status != "PENDING":
+                agrupado[partido]["status"] = status
+            if agrupado[partido]["score"] == "-" and ph is not None and pa is not None:
+                agrupado[partido]["score"] = f"{ph} - {pa}"
+
+        agrupado[partido]["picks"].append((pick, linea, cuota, edge))
+
+    html_cards = ""
+    for partido, info in agrupado.items():
+        status = info["status"]
+        score_txt = info["score"]
         color = {"WON": "#10b981", "LOST": "#ef4444", "VOID": "#64748b"}.get(status, "#eab308")
-        score_txt = f"{ph} - {pa}" if ph is not None else "-"
-        
-        linea_txt = f" {linea:+.1f}" if linea != 0 else ""
-        
+
+        picks_html = ""
+        for pick, linea, cuota, edge in info["picks"]:
+            is_value = edge >= EDGE_MIN
+            value_badge = '<span style="color:#10b981; font-size:10px; font-weight:bold;">💎 VALUE</span>' if is_value else '<span style="color:#64748b; font-size:10px;">NO VALUE</span>'
+            linea_txt = f" {linea:+.1f}" if linea != 0 else ""
+
+            picks_html += (
+                f'<div style="border-top: 1px solid #334155; padding-top: 6px; margin-top: 6px;">'
+                f'<div style="display:flex; justify-content:space-between; align-items:center; font-size:14px; margin-bottom:3px;">'
+                f'<span>💡 {escape(str(pick))}{linea_txt} @ {float(cuota):.2f}</span>'
+                f'{value_badge}</div>'
+                f'<div style="font-size:11px; color:#94a3b8;">Edge: {float(edge):+.1f}%</div>'
+                f'</div>'
+            )
+
         html_cards += (
             f'<div class="card" style="border-left: 4px solid {color};">'
-            f'<div style="display:flex; justify-content:space-between; margin-bottom:5px;">'
-            f'<span style="font-weight:bold;">{escape(partido)}</span>'
-            f'<span style="color:{color}; font-weight:bold;">{escape(status)}</span></div>'
-            f'<div style="display:flex; justify-content:space-between; align-items:center; font-size:14px; margin-bottom:5px;">'
-            f'<span>💡 {escape(pick)}{linea_txt} @ {cuota:.2f}</span>'
-            f'{value_badge}</div>'
-            f'<div style="display:flex; justify-content:space-between; font-size:11px; color:#94a3b8;">'
-            f'<span>Edge: {edge:+.1f}%</span>'
-            f'<span>Final: {score_txt}</span></div>'
+            f'<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">'
+            f'<span style="font-weight:bold;">{escape(str(partido))}</span>'
+            f'<span style="color:{color}; font-weight:bold;">{escape(str(status))}</span></div>'
+            f'<div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">Final: {escape(str(score_txt))}</div>'
+            f'{picks_html}'
             f'</div>'
         )
 
