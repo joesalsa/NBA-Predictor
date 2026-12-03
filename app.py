@@ -457,68 +457,6 @@ def auditar_predicciones():
         print(f"⚠️ Error auditoría: {e}")
 
 # ==========================================
-# MÉTRICAS POR SEGMENTO (WIN RATE, UNIDADES, ROI)
-# ==========================================
-def _clasificar_segmento(pick):
-    p = str(pick or "").strip().upper()
-    if p == "OVER":
-        return "OVER"
-    if p == "UNDER":
-        return "UNDER"
-    return "ML"
-
-def calcular_resumen_segmentos(rows):
-    orden = ["GLOBAL", "ML", "OVER", "UNDER"]
-    buckets = {
-        seg: {"total": 0, "w": 0, "l": 0, "p": 0, "pend": 0, "units": 0.0}
-        for seg in orden
-    }
-
-    for r in rows:
-        _, _, pick, _, cuota, _, status, _, _ = r
-        seg = _clasificar_segmento(pick)
-        st = str(status or "PENDING").upper()
-        odd = float(cuota or 0.0)
-
-        delta_u = 0.0
-        if st == "WON":
-            delta_u = max(0.0, odd - 1.0)
-        elif st == "LOST":
-            delta_u = -1.0
-
-        for target in ("GLOBAL", seg):
-            b = buckets[target]
-            b["total"] += 1
-            if st == "WON":
-                b["w"] += 1
-            elif st == "LOST":
-                b["l"] += 1
-            elif st in ("PUSH", "VOID"):
-                b["p"] += 1
-            else:
-                b["pend"] += 1
-            b["units"] += delta_u
-
-    resumen = []
-    for seg in orden:
-        b = buckets[seg]
-        resueltas = b["w"] + b["l"]
-        win_rate = (b["w"] / resueltas * 100.0) if resueltas > 0 else 0.0
-        roi = (b["units"] / resueltas * 100.0) if resueltas > 0 else 0.0
-        resumen.append({
-            "segmento": seg,
-            "total": b["total"],
-            "w": b["w"],
-            "l": b["l"],
-            "p": b["p"],
-            "pend": b["pend"],
-            "win_rate": win_rate,
-            "units": b["units"],
-            "roi": roi,
-        })
-    return resumen
-
-# ==========================================
 # LÓGICA DEL BOT (BACKGROUND)
 # ==========================================
 def procesar_mercado():
@@ -811,39 +749,36 @@ body {{ font-family: -apple-system, sans-serif; background: #0b1120; color: whit
 @app.get("/historial", response_class=HTMLResponse)
 def historial_html():
     with db() as con:
-        rows = con.execute("SELECT fecha, partido, pick, linea, cuota, edge, status, puntos_home, puntos_away FROM predicciones_allbets ORDER BY id DESC LIMIT 100").fetchall()
+        # Traemos todos los registros para que las stats globales sean 100% reales
+        rows = con.execute("SELECT fecha, partido, pick, linea, cuota, edge, status, puntos_home, puntos_away FROM predicciones_allbets ORDER BY id DESC").fetchall()
 
-    won = sum(1 for r in rows if r[6] == "WON")
-    lost = sum(1 for r in rows if r[6] == "LOST")
-    void = sum(1 for r in rows if r[6] == "VOID")
+    # --- NUEVA LÓGICA DE ESTADÍSTICAS ---
+    def calc_stats(filtered_rows):
+        w = sum(1 for r in filtered_rows if r[6] == "WON")
+        l = sum(1 for r in filtered_rows if r[6] == "LOST")
+        p = sum(1 for r in filtered_rows if r[6] == "PUSH")
+        pend = sum(1 for r in filtered_rows if r[6] == "PENDING")
+        void_c = sum(1 for r in filtered_rows if r[6] == "VOID")
+        
+        total = w + l + p + pend
+        wr = (w / (w + l + p) * 100) if (w + l + p) > 0 else 0.0
+        return {"total": total, "w": w, "l": l, "p": p, "pend": pend, "void": void_c, "wr": wr}
 
-    resumen_seg = calcular_resumen_segmentos(rows)
-    filas_seg_html = ""
-    for item in resumen_seg:
-        u_val = item["units"]
-        roi_val = item["roi"]
-        u_color = "#10b981" if u_val > 0 else ("#ef4444" if u_val < 0 else "#94a3b8")
-        roi_color = "#10b981" if roi_val > 0 else ("#ef4444" if roi_val < 0 else "#94a3b8")
-        u_txt = f"{u_val:+.2f} u"
-        roi_txt = f"{roi_val:+.1f}%"
-        row_style = ' style="background: rgba(234,179,8,0.08); font-weight: bold;"' if item["segmento"] == "GLOBAL" else ""
+    # Calculamos las stats
+    g_stats = calc_stats(rows)
+    ml_stats = calc_stats([r for r in rows if r[2] not in ("OVER", "UNDER")])
+    o_stats = calc_stats([r for r in rows if r[2] == "OVER"])
+    u_stats = calc_stats([r for r in rows if r[2] == "UNDER"])
 
-        filas_seg_html += (
-            f"<tr{row_style}>"
-            f"<td>{escape(item['segmento'])}</td>"
-            f"<td>{item['total']}</td>"
-            f"<td>{item['w']}</td>"
-            f"<td>{item['l']}</td>"
-            f"<td>{item['p']}</td>"
-            f"<td>{item['pend']}</td>"
-            f"<td>{item['win_rate']:.1f}%</td>"
-            f"<td style='color:{u_color};'>{u_txt}</td>"
-            f"<td style='color:{roi_color};'>{roi_txt}</td>"
-            f"</tr>"
-        )
+    won = g_stats["w"]
+    lost = g_stats["l"]
+    void = g_stats["void"]
+
+    # Limitamos las tarjetas visuales de partidos a las últimas 100 para no sobrecargar
+    rows_cards = rows[:100]
 
     agrupado = {}
-    for r in rows:
+    for r in rows_cards:
         fecha, partido, pick, linea, cuota, edge, status, ph, pa = r
         if partido not in agrupado:
             agrupado[partido] = {
@@ -857,7 +792,7 @@ def historial_html():
             if agrupado[partido]["score"] == "-" and ph is not None and pa is not None:
                 agrupado[partido]["score"] = f"{ph} - {pa}"
 
-        agrupado[partido]["picks"].append((pick, linea, cuota, edge, status))
+        agrupado[partido]["picks"].append((pick, linea, cuota, edge))
 
     html_cards = ""
     for partido, info in agrupado.items():
@@ -866,7 +801,7 @@ def historial_html():
         color = {"WON": "#10b981", "LOST": "#ef4444", "VOID": "#64748b"}.get(status, "#eab308")
 
         picks_html = ""
-        for pick, linea, cuota, edge, p_status in info["picks"]:
+        for pick, linea, cuota, edge in info["picks"]:
             is_value = edge >= EDGE_MIN
             value_badge = '<span style="color:#10b981; font-size:10px; font-weight:bold;">💎 VALUE</span>' if is_value else '<span style="color:#64748b; font-size:10px;">NO VALUE</span>'
             linea_txt = f" {linea:+.1f}" if linea != 0 else ""
@@ -874,7 +809,7 @@ def historial_html():
             picks_html += (
                 f'<div style="border-top: 1px solid #334155; padding-top: 6px; margin-top: 6px;">'
                 f'<div style="display:flex; justify-content:space-between; align-items:center; font-size:14px; margin-bottom:3px;">'
-                f'<span>💡 {escape(str(pick))}{linea_txt} @ {float(cuota):.2f} <small style="color:#94a3b8;">({escape(str(p_status))})</small></span>'
+                f'<span>💡 {escape(str(pick))}{linea_txt} @ {float(cuota):.2f}</span>'
                 f'{value_badge}</div>'
                 f'<div style="font-size:11px; color:#94a3b8;">Edge: {float(edge):+.1f}%</div>'
                 f'</div>'
@@ -890,21 +825,73 @@ def historial_html():
             f'</div>'
         )
 
+    # --- HTML DE LA NUEVA TABLA ---
+    table_html = f"""
+    <div style="background:#1e293b; border-radius:12px; margin-bottom:20px; border:1px solid #334155; overflow-x:auto;">
+        <table style="width:100%; border-collapse:collapse; text-align:center; font-size:13px;">
+            <thead>
+                <tr style="color:#94a3b8; border-bottom:1px solid #334155;">
+                    <th style="text-align:left; padding:12px; font-weight:600; font-size:12px;">Segmento</th>
+                    <th style="padding:12px; font-weight:600; font-size:12px;">Total</th>
+                    <th style="padding:12px; font-weight:600; font-size:12px;">W</th>
+                    <th style="padding:12px; font-weight:600; font-size:12px;">L</th>
+                    <th style="padding:12px; font-weight:600; font-size:12px;">P</th>
+                    <th style="padding:12px; font-weight:600; font-size:12px;">Pend</th>
+                    <th style="padding:12px; font-weight:600; font-size:12px;">Win Rate</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr style="background:#0f172a; font-weight:bold;">
+                    <td style="text-align:left; padding:12px;">GLOBAL</td>
+                    <td>{g_stats['total']}</td>
+                    <td>{g_stats['w']}</td>
+                    <td>{g_stats['l']}</td>
+                    <td>{g_stats['p']}</td>
+                    <td>{g_stats['pend']}</td>
+                    <td style="color:{'#10b981' if g_stats['wr'] >= 50 else '#ef4444'}">{g_stats['wr']:.1f}%</td>
+                </tr>
+                <tr style="border-top:1px solid #334155;">
+                    <td style="text-align:left; padding:12px;">ML</td>
+                    <td>{ml_stats['total']}</td>
+                    <td>{ml_stats['w']}</td>
+                    <td>{ml_stats['l']}</td>
+                    <td>{ml_stats['p']}</td>
+                    <td>{ml_stats['pend']}</td>
+                    <td style="color:{'#10b981' if ml_stats['wr'] >= 50 else '#ef4444'}">{ml_stats['wr']:.1f}%</td>
+                </tr>
+                <tr style="border-top:1px solid #334155;">
+                    <td style="text-align:left; padding:12px;">OVER</td>
+                    <td>{o_stats['total']}</td>
+                    <td>{o_stats['w']}</td>
+                    <td>{o_stats['l']}</td>
+                    <td>{o_stats['p']}</td>
+                    <td>{o_stats['pend']}</td>
+                    <td style="color:{'#10b981' if o_stats['wr'] >= 50 else '#ef4444'}">{o_stats['wr']:.1f}%</td>
+                </tr>
+                <tr style="border-top:1px solid #334155;">
+                    <td style="text-align:left; padding:12px;">UNDER</td>
+                    <td>{u_stats['total']}</td>
+                    <td>{u_stats['w']}</td>
+                    <td>{u_stats['l']}</td>
+                    <td>{u_stats['p']}</td>
+                    <td>{u_stats['pend']}</td>
+                    <td style="color:{'#10b981' if u_stats['wr'] >= 50 else '#ef4444'}">{u_stats['wr']:.1f}%</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    """
+
     html_out = f"""<!DOCTYPE html><html><head><title>Historial Allbets</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-body {{ font-family: -apple-system, sans-serif; background: #0b1120; color: white; padding: 16px; max-width: 680px; margin: auto; }}
+body {{ font-family: -apple-system, sans-serif; background: #0b1120; color: white; padding: 16px; max-width: 500px; margin: auto; }}
 .card {{ background: #1e293b; border-radius: 12px; padding: 15px; margin-bottom: 10px; border: 1px solid #334155; }}
 .nav {{ text-align: center; margin-bottom: 20px; }}
 .nav a {{ color: #eab308; text-decoration: none; font-weight: bold; margin: 0 10px; }}
 .stats {{ display:flex; gap:10px; margin-bottom:20px; }}
 .stat {{ flex:1; background:#1e293b; padding:15px; border-radius:10px; text-align:center; border:1px solid #334155; }}
 .stat-val {{ font-size:24px; font-weight:bold; }}
-.table-wrap {{ overflow-x: auto; background: #1e293b; border-radius: 12px; border: 1px solid #334155; margin-bottom: 20px; }}
-table {{ width: 100%; border-collapse: collapse; font-size: 12px; text-align: center; }}
-th, td {{ padding: 9px 7px; border-bottom: 1px solid #334155; white-space: nowrap; }}
-th {{ color: #94a3b8; font-weight: bold; background: #0f172a; }}
-td:first-child, th:first-child {{ text-align: left; padding-left: 12px; }}
 </style></head><body>
 <div class="nav"><a href="/predictor">Predicciones</a> | <a href="/historial">Historial</a></div>
 <h2 style="font-size: 18px; margin-bottom: 20px;">Historial de Predicciones</h2>
@@ -913,18 +900,7 @@ td:first-child, th:first-child {{ text-align: left; padding-left: 12px; }}
   <div class="stat"><div style="font-size:12px; color:#94a3b8;">PERDIDAS</div><div class="stat-val" style="color:#ef4444;">{lost}</div></div>
   <div class="stat"><div style="font-size:12px; color:#94a3b8;">VOID</div><div class="stat-val" style="color:#64748b;">{void}</div></div>
 </div>
-<div class="table-wrap">
-  <table>
-    <thead>
-      <tr>
-        <th>Segmento</th><th>Total</th><th>W</th><th>L</th><th>P</th><th>Pend</th><th>Win Rate</th><th>Unidades</th><th>ROI</th>
-      </tr>
-    </thead>
-    <tbody>
-      {filas_seg_html}
-    </tbody>
-  </table>
-</div>
+{table_html}
 {html_cards if html_cards else "<p style='text-align:center;'>No hay predicciones registradas aún.</p>"}
 </body></html>"""
     return html_out
